@@ -186,8 +186,27 @@
       if (note) note.textContent = 'Corsa più recente non ancora pubblicata: mostro quella del ' + prev.slice(6, 8) + '/' + prev.slice(4, 6);
       return;
     }
+    if (img.dataset.orig && img.src.indexOf('/proxy?') >= 0 && !img.dataset.direct) { img.dataset.direct = 1; img.src = img.dataset.orig; return; }
     const box = document.createElement('div'); box.className = 'err'; box.textContent = img.dataset.name + ': grafico non disponibile al momento';
     const w = img.parentNode; w.innerHTML = ''; w.appendChild(box);
+    if (img.dataset.orig && IS_APP) {
+      // motivo preciso (es. "HTTP 404") e pulsante per riprovare
+      fetch('/proxy?u=' + encodeURIComponent(img.dataset.orig)).then(r => r.ok ? '' : (r.status + ' ' + (r.statusText || ''))).catch(e => e.message).then(m => { if (m) box.innerHTML += '<br><small>' + esc(m) + '</small>'; });
+    }
+  };
+  // se un sito non risponde l'immagine resta "in caricamento" per sempre: dopo 25 s riprovo, poi avviso
+  window.__imgWatch = function (root) {
+    (root || document).querySelectorAll('.imgwrap img.zimg:not([data-w])').forEach(img => {
+      img.dataset.w = 1;
+      const check = (n) => setTimeout(() => {
+        if (!img.isConnected || (img.complete && img.naturalWidth)) return;
+        const note = img.parentNode && img.parentNode.querySelector('.imgnote');
+        if (n === 0) { if (note) note.textContent = 'Il sito risponde lentamente, riprovo…'; const u = img.src; img.src = u + (u.indexOf('?') < 0 ? '?' : '&') + 'r=' + Date.now(); check(1); }
+        else { img.onerror = null; img.dataset.date = ''; img.dataset.direct = 1; window.__imgFallback(img); }
+      }, 25000);
+      img.removeAttribute('loading');
+      check(0);
+    });
   };
   window.__download = function (btn) {
     // il grafico è quello nello stesso riquadro del pulsante (non il primo della pagina)
@@ -195,18 +214,20 @@
     let img = wrap && wrap.querySelector('img');
     if (!img) { let p = btn.previousElementSibling; while (p && !img) { img = p.tagName === 'IMG' ? p : p.querySelector && p.querySelector('img'); p = p.previousElementSibling; } }
     if (!img) { btn.textContent = 'Grafico non disponibile'; return; }
-    const url = img.currentSrc || img.src;
+    const url = img.dataset.orig || img.currentSrc || img.src;
     const name = (btn.dataset.file || 'grafico') + '_' + new Date().toISOString().slice(0, 10) + '.' + ((url.match(/\.(png|gif|jpe?g)(\?|$)/i) || [, 'png'])[1].toLowerCase());
     if (window.Android && Android.saveImage) { Android.saveImage(url, name); btn.textContent = '✓ Download avviato'; setTimeout(() => { btn.textContent = '⬇ Scarica grafico'; }, 4000); }
     else { const a = document.createElement('a'); a.href = url; a.download = name; a.target = '_blank'; document.body.appendChild(a); a.click(); a.remove(); }
   };
   // tpl: indirizzo con {D} al posto della data (oppure indirizzo fisso); date: YYYYMMDD o null
-  function extImg(tpl, name, file, date, bust) {
-    const src = date ? tpl.split('{D}').join(date) : tpl + (bust ? (tpl.indexOf('?') < 0 ? '?' : '&') + 't=' + bust : '');
-    return '<div class="imgwrap"><img class="sun zimg" loading="lazy" src="' + src + '" data-tpl="' + esc(tpl) + '" data-date="' + (date || '') + '" data-name="' + esc(name) + '" alt="" onerror="__imgFallback(this)">' +
+  function extImg(tpl, name, file, date, bust, proxy) {
+    let src = date ? tpl.split('{D}').join(date) : tpl + (bust ? (tpl.indexOf('?') < 0 ? '?' : '&') + 't=' + bust : '');
+    const orig = src;
+    if (proxy && IS_APP) src = '/proxy?u=' + encodeURIComponent(src); // scaricata dall'app: niente blocchi del sito verso la WebView
+    return '<div class="imgwrap"><img class="sun zimg" loading="lazy" src="' + src + '" data-orig="' + esc(orig) + '" data-tpl="' + esc(tpl) + '" data-date="' + (date || '') + '" data-name="' + esc(name) + '" alt="" onerror="__imgFallback(this)">' +
       '<div class="imgnote"></div><button class="dl" data-file="' + esc(file) + '" onclick="__download(this)">⬇ Scarica grafico</button></div>';
   }
-  function bindZoom(el) { el.querySelectorAll('.zimg:not([data-z])').forEach(i => { i.dataset.z = 1; i.addEventListener('click', () => i.classList.toggle('zoom')); }); }
+  function bindZoom(el) { el.querySelectorAll('.zimg:not([data-z])').forEach(i => { i.dataset.z = 1; i.addEventListener('click', () => i.classList.toggle('zoom')); }); window.__imgWatch(el); }
   const dayBust = () => new Date().toISOString().slice(0, 13).replace(/\D/g, '');
 
   const posNeg = v => (v >= 0 ? 'var(--pos)' : 'var(--neg)');
@@ -750,7 +771,7 @@
         '<div class="bt" style="margin-top:8px">Mappe: geopotenziale e temperatura</div><div class="seg" id="fuL">' + ['100', '50', '30', '10', '5', '1'].map(l => '<button data-l="' + l + '" class="' + ((store.get('fuLev') || '10') === l ? 'on' : '') + '">' + l + '</button>').join('') + '</div><div id="fuMap"></div>' +
         '<div class="bt" style="margin-top:12px">Mappe: vorticità potenziale (livelli isentropici)</div><div class="seg" id="fuP">' + ['380', '475', '600', '850'].map(l => '<button data-l="' + l + '" class="' + ((store.get('fuPv') || '850') === l ? 'on' : '') + '">' + l + ' K</button>').join('') + '</div><div id="fuPv"></div>' +
         '<div class="bt" style="margin-top:12px">Sezioni medie zonali</div><div class="seg" id="fuZ">' + [['t', 'Temperatura'], ['u', 'Vento'], ['vt', 'Calore'], ['EP', 'Flusso EP']].map(z => '<button data-z="' + z[0] + '" class="' + ((store.get('fuZm') || 'u') === z[0] ? 'on' : '') + '">' + z[1] + '</button>').join('') + '</div><div id="fuZm"></div>' +
-        '<div class="bt" style="margin-top:12px">Serie della stagione 2026/27</div>' + extImg(FU + 'temp_wind.png', 'Berlino serie temperatura e vento', 'Berlino_serie_T_vento', null, b) + extImg(FU + 'fluxes.png', 'Berlino serie flussi', 'Berlino_serie_flussi', null, b) +
+        '<div class="bt" style="margin-top:12px">Serie della stagione 2026/27</div>' + extImg(FU + 'temp_wind.png', 'Berlino serie temperatura e vento', 'Berlino_serie_T_vento', null, b, true) + extImg(FU + 'fluxes.png', 'Berlino serie flussi', 'Berlino_serie_flussi', null, b, true) +
         '<p class="foot">Grafici: Freie Universität Berlin, dati ECMWF via DWD.</p></div>' +
         '<p class="foot">Grafici NOAA CPC e Università di Berlino (emisfero nord). Tocca un grafico per ingrandirlo. Altri approfondimenti:</p>' +
         '<div class="links">' + [
@@ -764,9 +785,9 @@
       el.querySelectorAll('#sg2 button').forEach(x => x.addEventListener('click', () => { store.set('stratGfs', x.dataset.l); el.querySelectorAll('#sg2 button').forEach(y => y.classList.toggle('on', y === x)); drawF(x.dataset.l); }));
       drawG(lvG); drawF(lvF);
       const step = () => $('#fuStep').value;
-      const fuMap = () => { $('#fuMap').innerHTML = extImg(FU + 'ecmwf' + (store.get('fuLev') || '10') + step() + '.png', 'Mappa Berlino', 'Berlino_' + (store.get('fuLev') || '10') + 'hPa_' + step(), null, b); bindZoom(el); };
-      const fuPv = () => { $('#fuPv').innerHTML = extImg(FU + 'ecmwfpv' + (store.get('fuPv') || '850') + step() + '.png', 'Vorticità potenziale', 'Berlino_PV' + (store.get('fuPv') || '850') + 'K_' + step(), null, b); bindZoom(el); };
-      const fuZm = () => { $('#fuZm').innerHTML = extImg(FU + 'ecmwfzm_' + (store.get('fuZm') || 'u') + '_' + step() + '.png', 'Sezione zonale', 'Berlino_zonale_' + (store.get('fuZm') || 'u') + '_' + step(), null, b); bindZoom(el); };
+      const fuMap = () => { $('#fuMap').innerHTML = extImg(FU + 'ecmwf' + (store.get('fuLev') || '10') + step() + '.png', 'Mappa Berlino', 'Berlino_' + (store.get('fuLev') || '10') + 'hPa_' + step(), null, b, true); bindZoom(el); };
+      const fuPv = () => { $('#fuPv').innerHTML = extImg(FU + 'ecmwfpv' + (store.get('fuPv') || '850') + step() + '.png', 'Vorticità potenziale', 'Berlino_PV' + (store.get('fuPv') || '850') + 'K_' + step(), null, b, true); bindZoom(el); };
+      const fuZm = () => { $('#fuZm').innerHTML = extImg(FU + 'ecmwfzm_' + (store.get('fuZm') || 'u') + '_' + step() + '.png', 'Sezione zonale', 'Berlino_zonale_' + (store.get('fuZm') || 'u') + '_' + step(), null, b, true); bindZoom(el); };
       const seg = (id, key, attr, fn) => el.querySelectorAll('#' + id + ' button').forEach(x => x.addEventListener('click', () => { store.set(key, x.dataset[attr]); el.querySelectorAll('#' + id + ' button').forEach(y => y.classList.toggle('on', y === x)); fn(); }));
       seg('fuL', 'fuLev', 'l', fuMap); seg('fuP', 'fuPv', 'l', fuPv); seg('fuZ', 'fuZm', 'z', fuZm);
       $('#fuStep').addEventListener('change', () => { store.set('fuStep', step()); fuMap(); fuPv(); fuZm(); });
